@@ -13,7 +13,7 @@ jobs:
           sudo docker image prune -af || true
           df -h /
 
-      - name: Patch build script for Debian sid + new Hyprland
+      - name: Patch build script (sid + Hyprland Lua config + speed)
         run: |
           python3 - <<'PY'
           import re
@@ -25,28 +25,13 @@ jobs:
               assert a in s, "pattern not found: " + a
               s = s.replace(a, b)
 
+          # ---- base: Debian sid (Hyprland only exists there), faster squashfs
           rep('--distribution trixie', '--distribution sid')
-          rep('  --apt-indices false \\', '  --apt-indices false \\\n  --security false --updates false \\')
+          rep('  --apt-indices false \\',
+              '  --apt-indices false \\\n  --security false --updates false \\\n  --chroot-squashfs-compression-type zstd \\')
           rep('qtwayland5\n', '')
 
-          rep('''    drop_shadow = true
-              shadow_range = 24
-              shadow_render_power = 3
-              col.shadow = rgba(00000066)
-          '''.replace('          ', ''), '''    shadow {
-                  enabled = true
-                  range = 24
-                  render_power = 3
-                  color = rgba(00000066)
-              }
-          '''.replace('          ', ''))
-
-          s = re.sub(r'^(windowrulev2|layerrule) = .*\n', '', s, flags=re.M)
-
-          rep('  exec Hyprland\n',
-              '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
-
-          # block packages that break in the chroot (we use PipeWire anyway)
+          # ---- block packages that break in the chroot (we use PipeWire)
           pin = "\n".join([
               "mkdir -p config/archives",
               "cat > config/archives/nopulse.pref.chroot <<'PIN'",
@@ -57,6 +42,191 @@ jobs:
               ""])
           rep('# ---------------- build ----------------\n',
               pin + '# ---------------- build ----------------\n')
+
+          # ---- Hyprland 0.55+ uses Lua: replace the whole hyprland.conf block
+          NEW_HYPR = r'''# ---------------- Hyprland config (Lua, Hyprland 0.55+) ----------------
+          cat > $SK/.config/hypr/hyprland.lua <<'LUA'
+          -- Moss Linux Hyprland config (Lua). Colors/gaps/radius come from moss-theme.
+          local ok, c = pcall(require, "moss-colors")
+          if not ok or type(c) ~= "table" then
+            c = { accent = "rgba(a8d38dff)", accent2 = "rgba(e0bb8cff)", edge = "rgba(43483fff)", gap = 10, radius = 18 }
+          end
+
+          local vm = false
+          pcall(function() vm = (os.getenv("MOSS_VM") == "1") end)
+
+          local function try(f)
+            local good, err = pcall(f)
+            if not good then print("moss: " .. tostring(err)) end
+          end
+
+          local mod = "SUPER"
+          local term = "foot"
+          local files = "thunar"
+          local browser = "firefox-esr"
+          local menu = "wofi --show drun"
+
+          try(function() hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" }) end)
+
+          try(function()
+            hl.env("XCURSOR_SIZE", "24")
+            hl.env("QT_QPA_PLATFORM", "wayland;xcb")
+            hl.env("MOZ_ENABLE_WAYLAND", "1")
+            hl.env("WLR_NO_HARDWARE_CURSORS", "1")
+            hl.env("WLR_RENDERER_ALLOW_SOFTWARE", "1")
+          end)
+
+          try(function() hl.config({
+            general = {
+              gaps_in = 5,
+              gaps_out = c.gap,
+              border_size = 2,
+              col = {
+                active_border = { colors = { c.accent, c.accent2 }, angle = 45 },
+                inactive_border = c.edge,
+              },
+              resize_on_border = true,
+              allow_tearing = false,
+              layout = "dwindle",
+            },
+          }) end)
+
+          try(function() hl.config({
+            decoration = {
+              rounding = c.radius,
+              active_opacity = 1.0,
+              inactive_opacity = vm and 1.0 or 0.96,
+              shadow = { enabled = not vm, range = 24, render_power = 3, color = 0x66000000 },
+              blur = { enabled = not vm, size = 8, passes = 3, vibrancy = 0.2 },
+            },
+            animations = { enabled = not vm },
+          }) end)
+
+          try(function()
+            hl.curve("emphasized", { type = "bezier", points = { {0.2, 0}, {0, 1} } })
+            hl.curve("decel", { type = "bezier", points = { {0.05, 0.7}, {0.1, 1} } })
+            hl.curve("accel", { type = "bezier", points = { {0.3, 0}, {0.8, 0.15} } })
+            hl.animation({ leaf = "windows", enabled = true, speed = 5, bezier = "emphasized", style = "popin 85%" })
+            hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, bezier = "accel", style = "popin 85%" })
+            hl.animation({ leaf = "fade", enabled = true, speed = 5, bezier = "decel" })
+            hl.animation({ leaf = "layers", enabled = true, speed = 4, bezier = "decel", style = "slide" })
+            hl.animation({ leaf = "border", enabled = true, speed = 8, bezier = "decel" })
+            hl.animation({ leaf = "workspaces", enabled = true, speed = 6, bezier = "emphasized", style = "slide" })
+          end)
+
+          try(function() hl.config({ dwindle = { preserve_split = true } }) end)
+          try(function() hl.config({ misc = { force_default_wallpaper = 0, disable_hyprland_logo = true } }) end)
+          try(function() hl.config({ input = { kb_layout = "us", follow_mouse = 1, sensitivity = 0, touchpad = { natural_scroll = true } } }) end)
+
+          -- bind helpers: errors in one bind never break the config
+          local function bind(keys, mk, opts)
+            try(function()
+              if opts then hl.bind(keys, mk(), opts) else hl.bind(keys, mk()) end
+            end)
+          end
+          local function run(keys, cmd, opts)
+            bind(keys, function() return hl.dsp.exec_cmd(cmd) end, opts)
+          end
+
+          run(mod .. " + Return", term)
+          run(mod .. " + D", menu)
+          run(mod .. " + space", menu)
+          run(mod .. " + E", files)
+          run(mod .. " + B", browser)
+          run(mod .. " + comma", "moss-center")
+          run(mod .. " + I", "moss-install")
+          run(mod .. " + C", "cliphist list | wofi --dmenu | cliphist decode | wl-copy")
+          run(mod .. " + L", "swaylock -f")
+          run(mod .. " + SHIFT + R", "hyprctl reload")
+          run(mod .. " + SHIFT + E", "hyprctl dispatch 'hl.dsp.exit()'")
+          run("Print", "moss-shot")
+
+          bind(mod .. " + Q", function() return hl.dsp.window.close() end)
+          bind(mod .. " + F", function() return hl.dsp.window.fullscreen() end)
+          bind(mod .. " + V", function() return hl.dsp.window.float({ action = "toggle" }) end)
+          bind(mod .. " + P", function() return hl.dsp.window.pseudo() end)
+          bind(mod .. " + J", function() return hl.dsp.layout("togglesplit") end)
+
+          for _, d in ipairs({ "left", "right", "up", "down" }) do
+            bind(mod .. " + " .. d, function() return hl.dsp.focus({ direction = d }) end)
+            bind(mod .. " + SHIFT + " .. d, function() return hl.dsp.window.move({ direction = d }) end)
+          end
+
+          for i = 1, 9 do
+            bind(mod .. " + " .. i, function() return hl.dsp.focus({ workspace = i }) end)
+            bind(mod .. " + SHIFT + " .. i, function() return hl.dsp.window.move({ workspace = i }) end)
+          end
+
+          bind(mod .. " + mouse_down", function() return hl.dsp.focus({ workspace = "e+1" }) end)
+          bind(mod .. " + mouse_up", function() return hl.dsp.focus({ workspace = "e-1" }) end)
+          bind(mod .. " + mouse:272", function() return hl.dsp.window.drag() end, { mouse = true })
+          bind(mod .. " + mouse:273", function() return hl.dsp.window.resize() end, { mouse = true })
+
+          local lr = { locked = true, repeating = true }
+          run("XF86AudioRaiseVolume", "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+", lr)
+          run("XF86AudioLowerVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", lr)
+          run("XF86AudioMute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", lr)
+          run("XF86MonBrightnessUp", "brightnessctl set 5%+", lr)
+          run("XF86MonBrightnessDown", "brightnessctl set 5%-", lr)
+          run("XF86AudioPlay", "playerctl play-pause", { locked = true })
+          run("XF86AudioNext", "playerctl next", { locked = true })
+          run("XF86AudioPrev", "playerctl previous", { locked = true })
+
+          -- window rules
+          for _, cls in ipairs({ "^pavucontrol$", "^nm-connection-editor$", "^blueman-manager$", "^calamares$" }) do
+            try(function() hl.window_rule({ name = "float-" .. cls, match = { class = cls }, float = true }) end)
+          end
+          try(function() hl.window_rule({ name = "suppress-maximize", match = { class = ".*" }, suppress_event = "maximize" }) end)
+
+          -- autostart
+          try(function()
+            hl.on("hyprland.start", function()
+              hl.exec_cmd("swaybg -i $HOME/.local/share/moss/wall.png -m fill")
+              hl.exec_cmd("waybar")
+              hl.exec_cmd("mako")
+              hl.exec_cmd("lxqt-policykit-agent")
+              hl.exec_cmd("nm-applet --indicator")
+              hl.exec_cmd("wl-paste --watch cliphist store")
+              hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
+            end)
+          end)
+          LUA
+
+          '''.replace('          ', '', 1)
+          # (dedent: every line of NEW_HYPR is indented by the YAML block; strip it)
+          NEW_HYPR = "\n".join(l[10:] if l.startswith("          ") else l for l in NEW_HYPR.split("\n"))
+
+          s, n = re.subn(r'# -{16} Hyprland config -{16}\n.*?(?=# -{16} Waybar config)',
+                         lambda m: NEW_HYPR, s, count=1, flags=re.S)
+          assert n == 1, "hyprland block not found"
+
+          # ---- theme template: Lua colors instead of hyprlang
+          NEW_TPL = """cat > $TP/10-hypr.lua <<'T'
+#moss-target: ~/.config/hypr/moss-colors.lua
+#moss-reload: hyprctl reload
+return {
+  accent = "rgba({{primary.hex}}ff)",
+  accent2 = "rgba({{tertiary.hex}}ff)",
+  edge = "rgba({{outline_variant.hex}}ff)",
+  gap = {{gaps}},
+  radius = {{radius}},
+}
+T
+"""
+          s, n = re.subn(r"cat > \$TP/10-hypr\.conf <<'T'\n.*?\nT\n", lambda m: NEW_TPL, s, count=1, flags=re.S)
+          assert n == 1, "hypr template not found"
+
+          s = s.replace('~/.config/hypr/hyprland.conf', '~/.config/hypr/hyprland.lua')
+
+          # ---- launcher: start-hyprland wrapper + VM detection
+          rep('  exec Hyprland\n',
+              '  systemd-detect-virt -q && export MOSS_VM=1\n'
+              '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
+
+          # ---- faster boot: skip network wait + timers
+          rep('systemctl set-default multi-user.target\n',
+              'systemctl set-default multi-user.target\n'
+              'systemctl mask NetworkManager-wait-online.service systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null || true\n')
 
           open(p, 'w').write(s)
           print("patched OK")
