@@ -25,14 +25,10 @@ jobs:
               assert a in s, "pattern not found: " + a
               s = s.replace(a, b)
 
-          # Hyprland only exists in testing/unstable
           rep('--distribution trixie', '--distribution sid')
           rep('  --apt-indices false \\', '  --apt-indices false \\\n  --security false --updates false \\')
-
-          # Qt5 wayland is gone in newer Debian
           rep('qtwayland5\n', '')
 
-          # Hyprland 0.5x config syntax: shadow is now a block
           rep('''    drop_shadow = true
               shadow_range = 24
               shadow_render_power = 3
@@ -45,16 +41,40 @@ jobs:
               }
           '''.replace('          ', ''))
 
-          # window/layer rule syntax changed in new Hyprland, drop them
           s = re.sub(r'^(windowrulev2|layerrule) = .*\n', '', s, flags=re.M)
 
-          # new Hyprland wants the start-hyprland wrapper
           rep('  exec Hyprland\n',
               '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
 
           open(p, 'w').write(s)
           print("patched OK")
           PY
+
+      - name: Validate package list against Debian sid
+        run: |
+          cat > filter.sh <<'SH'
+          set -e
+          sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
+          apt-get update -qq
+          S=build-moss.sh
+          sed -i 's/^network-manager-gnome$/network-manager-applet\nnm-connection-editor/' $S
+          start=$(grep -n "<<'PKG'" $S | head -n1 | cut -d: -f1)
+          end=$(grep -n '^PKG$' $S | head -n1 | cut -d: -f1)
+          pkgs=$(sed -n "$((start+1)),$((end-1))p" $S)
+          : > keep.txt
+          for p in $pkgs; do
+            if apt-cache policy "$p" 2>/dev/null | grep -q 'Candidate: [^(]'; then
+              echo "$p" >> keep.txt
+            else
+              echo "DROPPED: $p"
+            fi
+          done
+          grep -qx hyprland keep.txt || { echo "hyprland missing in sid!"; exit 1; }
+          { head -n "$start" $S; cat keep.txt; tail -n "+$end" $S; } > new.sh
+          mv new.sh $S
+          echo "package list kept: $(wc -l < keep.txt)"
+          SH
+          docker run --rm -v "$PWD":/w -w /w debian:sid bash filter.sh
 
       - name: Build ISO
         run: |
