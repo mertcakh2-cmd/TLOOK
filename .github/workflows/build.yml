@@ -13,7 +13,7 @@ jobs:
           sudo docker image prune -af || true
           df -h /
 
-      - name: Patch build script (sid + Hyprland Lua config + speed)
+      - name: Patch build script
         run: |
           python3 - <<'PY'
           import re
@@ -25,16 +25,23 @@ jobs:
               assert a in s, "pattern not found: " + a
               s = s.replace(a, b)
 
-          def ded(t):
-              return "\n".join(l[10:] if l.startswith(" " * 10) else l for l in t.split("\n"))
+          def sub(pattern, new):
+              global s
+              s, n = re.subn(pattern, lambda m: new, s, count=1, flags=re.S)
+              assert n == 1, "regex not found: " + pattern
 
-          # ---- base: Debian sid (Hyprland only exists there), faster squashfs
+          # ---------- base: Debian sid, zstd squashfs ----------
           rep('--distribution trixie', '--distribution sid')
           rep('  --apt-indices false \\',
               '  --apt-indices false \\\n  --security false --updates false \\\n  --chroot-squashfs-compression-type zstd \\')
           rep('qtwayland5\n', '')
+          rep('bash-completion\nPKG', 'bash-completion\nzstd\nsystemd-zram-generator\nPKG')
 
-          # ---- block packages that break in the chroot (we use PipeWire)
+          # ---------- fast boot parameters ----------
+          rep('boot=live components quiet username=moss hostname=moss locales=en_US.UTF-8 keyboard-layouts=us',
+              'boot=live components quiet loglevel=3 systemd.show_status=0 nopersistence nowatchdog mitigations=off fsck.mode=skip username=moss hostname=moss')
+
+          # ---------- block packages that break in the chroot ----------
           pin = "\n".join([
               "mkdir -p config/archives",
               "cat > config/archives/nopulse.pref.chroot <<'PIN'",
@@ -46,17 +53,21 @@ jobs:
           rep('# ---------------- build ----------------\n',
               pin + '# ---------------- build ----------------\n')
 
-          # ---- Hyprland 0.55+ uses Lua: replace the whole hyprland.conf block
-          NEW_HYPR = ded(r'''          # ---------------- Hyprland config (Lua, Hyprland 0.55+) ----------------
+          # ---------- Hyprland Lua config ----------
+          NEW_HYPR = r'''# ---------------- Hyprland config (Lua, Hyprland 0.55+) ----------------
           cat > $SK/.config/hypr/hyprland.lua <<'LUA'
           -- Moss Linux Hyprland config (Lua). Colors/gaps/radius come from moss-theme.
           local ok, c = pcall(require, "moss-colors")
           if not ok or type(c) ~= "table" then
-            c = { accent = "rgba(a8d38dff)", accent2 = "rgba(e0bb8cff)", edge = "rgba(43483fff)", gap = 10, radius = 18 }
+            c = { accent = "rgba(a8d38dff)", accent2 = "rgba(e0bb8cff)", edge = "rgba(43483fff)", gap = 10, radius = 22 }
           end
 
+          -- lite mode for VMs / emulators (written at login by .bash_profile)
           local vm = false
-          pcall(function() vm = (os.getenv("MOSS_VM") == "1") end)
+          do
+            local okv, e = pcall(require, "moss-env")
+            if okv and type(e) == "table" and e.vm == true then vm = true end
+          end
 
           local function try(f)
             local good, err = pcall(f)
@@ -81,14 +92,14 @@ jobs:
 
           try(function() hl.config({
             general = {
-              gaps_in = 5,
-              gaps_out = c.gap,
+              gaps_in = vm and 3 or 5,
+              gaps_out = vm and math.min(c.gap, 6) or c.gap,
               border_size = 2,
               col = {
                 active_border = { colors = { c.accent, c.accent2 }, angle = 45 },
                 inactive_border = c.edge,
               },
-              resize_on_border = true,
+              resize_on_border = not vm,
               allow_tearing = false,
               layout = "dwindle",
             },
@@ -100,25 +111,28 @@ jobs:
               active_opacity = 1.0,
               inactive_opacity = vm and 1.0 or 0.96,
               shadow = { enabled = not vm, range = 24, render_power = 3, color = 0x66000000 },
-              blur = { enabled = not vm, size = 8, passes = 3, vibrancy = 0.2 },
+              blur = { enabled = not vm, size = 8, passes = 2, vibrancy = 0.2 },
             },
             animations = { enabled = not vm },
           }) end)
 
-          try(function()
-            hl.curve("emphasized", { type = "bezier", points = { {0.2, 0}, {0, 1} } })
-            hl.curve("decel", { type = "bezier", points = { {0.05, 0.7}, {0.1, 1} } })
-            hl.curve("accel", { type = "bezier", points = { {0.3, 0}, {0.8, 0.15} } })
-            hl.animation({ leaf = "windows", enabled = true, speed = 5, bezier = "emphasized", style = "popin 85%" })
-            hl.animation({ leaf = "windowsOut", enabled = true, speed = 4, bezier = "accel", style = "popin 85%" })
-            hl.animation({ leaf = "fade", enabled = true, speed = 5, bezier = "decel" })
-            hl.animation({ leaf = "layers", enabled = true, speed = 4, bezier = "decel", style = "slide" })
-            hl.animation({ leaf = "border", enabled = true, speed = 8, bezier = "decel" })
-            hl.animation({ leaf = "workspaces", enabled = true, speed = 6, bezier = "emphasized", style = "slide" })
-          end)
+          if not vm then
+            try(function()
+              hl.curve("emphasized", { type = "bezier", points = { {0.2, 0}, {0, 1} } })
+              hl.curve("decel", { type = "bezier", points = { {0.05, 0.7}, {0.1, 1} } })
+              hl.curve("accel", { type = "bezier", points = { {0.3, 0}, {0.8, 0.15} } })
+              hl.animation({ leaf = "windows", enabled = true, speed = 4, bezier = "emphasized", style = "popin 85%" })
+              hl.animation({ leaf = "windowsOut", enabled = true, speed = 3, bezier = "accel", style = "popin 85%" })
+              hl.animation({ leaf = "fade", enabled = true, speed = 4, bezier = "decel" })
+              hl.animation({ leaf = "layers", enabled = true, speed = 3, bezier = "decel", style = "slide" })
+              hl.animation({ leaf = "border", enabled = true, speed = 6, bezier = "decel" })
+              hl.animation({ leaf = "workspaces", enabled = true, speed = 5, bezier = "emphasized", style = "slide" })
+            end)
+          end
 
           try(function() hl.config({ dwindle = { preserve_split = true } }) end)
-          try(function() hl.config({ misc = { force_default_wallpaper = 0, disable_hyprland_logo = true } }) end)
+          try(function() hl.config({ misc = { force_default_wallpaper = 0, disable_hyprland_logo = true, vfr = true } }) end)
+          try(function() hl.config({ cursor = { no_hardware_cursors = true } }) end)
           try(function() hl.config({ input = { kb_layout = "us", follow_mouse = 1, sensitivity = 0, touchpad = { natural_scroll = true } } }) end)
 
           -- bind helpers: errors in one bind never break the config
@@ -181,28 +195,29 @@ jobs:
           end
           try(function() hl.window_rule({ name = "suppress-maximize", match = { class = ".*" }, suppress_event = "maximize" }) end)
 
-          -- autostart
+          -- autostart: wallpaper + bar first, the rest a few seconds later
           try(function()
             hl.on("hyprland.start", function()
               hl.exec_cmd("swaybg -i $HOME/.local/share/moss/wall.png -m fill")
-              hl.exec_cmd("waybar")
+              hl.exec_cmd(vm and "waybar -c $HOME/.config/waybar/lite.json" or "waybar")
               hl.exec_cmd("mako")
-              hl.exec_cmd("lxqt-policykit-agent")
-              hl.exec_cmd("nm-applet --indicator")
-              hl.exec_cmd("wl-paste --watch cliphist store")
               hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
+              hl.exec_cmd("sleep 3 && lxqt-policykit-agent")
+              if not vm then
+                hl.exec_cmd("sleep 4 && nm-applet --indicator")
+                hl.exec_cmd("sleep 5 && wl-paste --watch cliphist store")
+              end
             end)
           end)
           LUA
 
-          ''')
+          '''
+          sub(r'# -{16} Hyprland config -{16}\n.*?(?=# -{16} Waybar config)', NEW_HYPR)
 
-          s, n = re.subn(r'# -{16} Hyprland config -{16}\n.*?(?=# -{16} Waybar config)',
-                         lambda m: NEW_HYPR, s, count=1, flags=re.S)
-          assert n == 1, "hyprland block not found"
+          # ---------- theme templates (Lua colors + Material 3 styles) ----------
+          sub(r"cat > \$TP/00-wallpaper\.svg <<'T'\n.*?\nT\n", "")
 
-          # ---- theme template: Lua colors instead of hyprlang
-          NEW_TPL = ded(r"""          cat > $TP/10-hypr.lua <<'T'
+          sub(r"cat > \$TP/10-hypr\.conf <<'T'\n.*?\nT\n", r"""cat > $TP/10-hypr.lua <<'T'
           #moss-target: ~/.config/hypr/moss-colors.lua
           #moss-reload: hyprctl reload
           return {
@@ -214,20 +229,197 @@ jobs:
           }
           T
           """)
-          s, n = re.subn(r"cat > \$TP/10-hypr\.conf <<'T'\n.*?\nT\n", lambda m: NEW_TPL, s, count=1, flags=re.S)
-          assert n == 1, "hypr template not found"
+
+          sub(r"cat > \$TP/20-waybar\.css <<'T'\n.*?\nT\n", r"""cat > $TP/20-waybar.css <<'T'
+          #moss-target: ~/.config/waybar/style.css
+          #moss-reload: pkill -SIGUSR2 waybar
+          * { font-family: "{{font}}", "FontAwesome"; font-size: 14px; font-weight: 500; border: none; min-height: 0; }
+          window#waybar { background: transparent; color: {{on_surface}}; }
+          #workspaces, #clock, #window, #tray, #pulseaudio, #network, #battery, #custom-moss, #custom-center {
+            background: {{surface_container}}; color: {{on_surface}}; border-radius: 999px; padding: 0 16px; margin: 0 3px;
+          }
+          window#waybar.empty #window { background: transparent; padding: 0; margin: 0; }
+          #custom-moss { background: {{primary}}; color: {{on_primary}}; font-size: 18px; padding: 0 20px; }
+          #workspaces { padding: 0 6px; }
+          #workspaces button { padding: 0 12px; margin: 5px 2px; border-radius: 999px; color: {{on_surface_variant}}; background: transparent; transition: all .2s cubic-bezier(.2,0,0,1); }
+          #workspaces button:hover { background: {{surface_container_highest}}; color: {{on_surface}}; }
+          #workspaces button.active { background: {{secondary_container}}; color: {{on_secondary_container}}; padding: 0 18px; }
+          #clock { background: {{primary_container}}; color: {{on_primary_container}}; font-weight: 600; }
+          #custom-center { background: {{tertiary_container}}; color: {{on_tertiary_container}}; padding: 0 16px; }
+          #pulseaudio, #network { transition: background .2s; }
+          #pulseaudio:hover, #network:hover, #custom-center:hover { background: {{surface_container_highest}}; }
+          #pulseaudio { color: {{tertiary}}; }
+          #network.disconnected, #pulseaudio.muted { color: {{error}}; }
+          #battery.charging { color: {{primary}}; }
+          #battery.warning:not(.charging) { background: {{tertiary_container}}; color: {{on_tertiary_container}}; }
+          #battery.critical:not(.charging) { background: {{error_container}}; color: {{on_error_container}}; }
+          tooltip { background: {{surface_container_highest}}; border-radius: 16px; }
+          tooltip label { color: {{on_surface}}; }
+          T
+          """)
+
+          sub(r"cat > \$TP/30-wofi\.css <<'T'\n.*?\nT\n", r"""cat > $TP/30-wofi.css <<'T'
+          #moss-target: ~/.config/wofi/style.css
+          window { margin: 0; background-color: transparent; font-family: "{{font}}"; font-size: 15px; }
+          #outer-box { margin: 0; padding: 8px; background-color: {{surface_container}}; border-radius: 28px; border: 1px solid {{outline_variant}}; }
+          #input { margin: 8px; padding: 14px 20px; border: none; box-shadow: none; outline: none; border-radius: 999px; background-color: {{surface_container_highest}}; color: {{on_surface}}; }
+          #input:focus { border: none; box-shadow: none; }
+          #inner-box { margin: 4px 8px 8px 8px; background: transparent; }
+          #scroll { margin: 0; }
+          #entry { padding: 10px 16px; margin: 2px 0; border-radius: 999px; color: {{on_surface}}; }
+          #entry:selected { background-color: {{secondary_container}}; }
+          #text { margin-left: 12px; color: {{on_surface}}; }
+          #entry:selected #text { color: {{on_secondary_container}}; font-weight: 600; }
+          T
+          """)
+
+          sub(r"cat > \$TP/50-mako\.conf <<'T'\n.*?\nT\n", r"""cat > $TP/50-mako.conf <<'T'
+          #moss-target: ~/.config/mako/config
+          #moss-reload: makoctl reload
+          font={{font}} 11
+          background-color={{surface_container_high}}
+          text-color={{on_surface}}
+          border-color={{primary}}
+          progress-color=over {{primary_container}}
+          border-radius=24
+          border-size=0
+          padding=18,22
+          margin=14
+          width=380
+          icons=1
+          max-icon-size=40
+          anchor=top-right
+          layer=overlay
+          default-timeout=5000
+          T
+          """)
+
+          # lite waybar config (VM mode)
+          LITE = r'''cat > $SK/.config/waybar/lite.json <<'S'
+          {
+            "layer": "top", "position": "top", "height": 38,
+            "margin-top": 6, "margin-left": 10, "margin-right": 10,
+            "modules-left": ["custom/moss", "hyprland/workspaces"],
+            "modules-center": ["clock"],
+            "modules-right": ["network", "custom/center"],
+            "custom/moss": { "format": "\uf06c", "tooltip": false, "on-click": "wofi --show drun" },
+            "hyprland/workspaces": { "format": "{id}", "on-click": "activate", "persistent-workspaces": { "*": 4 } },
+            "clock": { "format": "{:%H:%M}", "tooltip": false, "interval": 30 },
+            "network": { "format-wifi": "\uf1eb", "format-ethernet": "\uf0e8", "format-disconnected": "\uf071", "tooltip": false },
+            "custom/center": { "format": "\uf013", "tooltip": false, "on-click": "moss-center" }
+          }
+          S
+
+          '''
+          rep("cat > $SK/.config/wofi/config <<'S'", LITE + "cat > $SK/.config/wofi/config <<'S'")
+
+          # ---------- theme engine: forest wallpaper generator ----------
+          FOREST = r'''import random
+
+          def mix(a, b, t):
+              a = a.lstrip("#"); b = b.lstrip("#")
+              ca = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+              cb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+              return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(ca, cb))
+
+          RIGHT = [(0.34, 0.38), (0.16, 0.38), (0.5, 0.68), (0.26, 0.68), (0.7, 1.0)]
+
+          def pine(x, base, h, col):
+              w = h * 0.42
+              pts = [(x, base - h)]
+              pts += [(x + dx * w, base - h + fy * h) for dx, fy in RIGHT]
+              pts += [(x - dx * w, base - h + fy * h) for dx, fy in reversed(RIGHT)]
+              d = "M" + " L".join("%.0f,%.0f" % p for p in pts) + "Z"
+              return '<path d="%s" fill="%s"/>' % (d, col)
+
+          def forest_svg(c, W=1920, H=1080):
+              rnd = random.Random(int(c.get("forest", 7)))
+              dark = c.get("mode") == "dark"
+              sky_top = c["surface"]
+              sky_bot = mix(c["primary_container"], c["surface"], 0.25 if dark else 0.4)
+              far = mix(sky_bot, c["primary_container"], 0.5)
+              near = mix(c["primary_container"], "#000000", 0.72 if dark else 0.55)
+              mist = mix(sky_bot, c["on_surface"], 0.12)
+              o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">' % (W, H, W, H), "<defs>"]
+              o.append('<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient>' % (sky_top, sky_bot))
+              o.append('<radialGradient id="glow"><stop offset="0" stop-color="%s" stop-opacity=".55"/><stop offset="1" stop-color="%s" stop-opacity="0"/></radialGradient>' % (c["primary"], c["primary"]))
+              o.append('<linearGradient id="mist" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="%s" stop-opacity="0"/><stop offset=".55" stop-color="%s" stop-opacity=".5"/><stop offset="1" stop-color="%s" stop-opacity="0"/></linearGradient>' % (mist, mist, mist))
+              o.append("</defs>")
+              o.append('<rect width="%d" height="%d" fill="url(#sky)"/>' % (W, H))
+              if dark:
+                  for _ in range(70):
+                      o.append('<circle cx="%d" cy="%d" r="%.1f" fill="%s" opacity="%.2f"/>' % (rnd.uniform(0, W), rnd.uniform(0, H * 0.45), rnd.uniform(0.6, 1.6), c["on_surface"], rnd.uniform(0.25, 0.7)))
+              mx, my = W * 0.72, H * 0.28
+              o.append('<circle cx="%d" cy="%d" r="320" fill="url(#glow)"/>' % (mx, my))
+              o.append('<circle cx="%d" cy="%d" r="64" fill="%s" opacity=".92"/>' % (mx, my, mix(c["primary"], "#ffffff", 0.65)))
+              for i, y0 in enumerate((0.52, 0.58)):
+                  pts = ["0,%d" % H]
+                  x = 0
+                  while x <= W + 120:
+                      pts.append("%d,%d" % (x, H * y0 + rnd.uniform(-70, 70)))
+                      x += 110
+                  pts.append("%d,%d" % (W + 120, H))
+                  o.append('<polygon points="%s" fill="%s"/>' % (" ".join(pts), mix(sky_bot, far, 0.4 + 0.5 * i)))
+              layers = [(0.64, (60, 110), 52, 0.2), (0.72, (100, 180), 34, 0.45), (0.82, (170, 290), 20, 0.72), (0.95, (260, 440), 9, 1.0)]
+              for gy, (h0, h1), n, t in layers:
+                  col = mix(far, near, t)
+                  o.append('<rect x="0" y="%d" width="%d" height="260" fill="url(#mist)"/>' % (H * gy - 200, W))
+                  for x in sorted(rnd.uniform(-40, W + 40) for _ in range(n)):
+                      o.append(pine(x, H * gy + rnd.uniform(-8, 12), rnd.uniform(h0, h1), col))
+                  o.append('<rect x="0" y="%d" width="%d" height="%d" fill="%s"/>' % (H * gy + 10, W, H, col))
+              for _ in range(26):
+                  x, y = rnd.uniform(0, W), rnd.uniform(H * 0.55, H * 0.9)
+                  o.append('<circle cx="%d" cy="%d" r="12" fill="url(#glow)" opacity=".8"/>' % (x, y))
+                  o.append('<circle cx="%d" cy="%d" r="2.2" fill="%s"/>' % (x, y, mix(c["primary"], "#ffffff", 0.5)))
+              o.append("</svg>")
+              return "\n".join(o)
+
+          def wall(ctx):
+              d = os.path.join(HOME, ".local", "share", "moss")
+              os.makedirs(d, exist_ok=True)
+              svg, png = os.path.join(d, "wall.svg"), os.path.join(d, "wall.png")
+              open(svg, "w").write(forest_svg(ctx))
+              subprocess.run(["rsvg-convert", "-w", "1920", "-h", "1080", svg, "-o", png],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+          '''
+          rep('def main():\n', FOREST + 'def main():\n')
+          rep('    for c in runs:\n',
+              '    wall(ctx)\n'
+              '    reloads.append(\'pkill swaybg; exec swaybg -i "$HOME/.local/share/moss/wall.png" -m fill\')\n'
+              '    for c in runs:\n')
+          rep('elif k in ("radius", "gaps"): s[k] = int(v)', 'elif k in ("radius", "gaps", "forest"): s[k] = int(v)')
+          rep('"radius": 18', '"radius": 22')
+
+          # control center: new forest entry
+          rep('"Dark / Light" "Corner radius"', '"Dark / Light" "New forest" "Corner radius"')
+          rep('  "Corner radius") r=', '  "New forest")    moss-theme forest "$RANDOM" ;;\n  "Corner radius") r=')
 
           s = s.replace('~/.config/hypr/hyprland.conf', '~/.config/hypr/hyprland.lua')
 
-          # ---- launcher: start-hyprland wrapper + VM detection
-          rep('  exec Hyprland\n',
-              '  systemd-detect-virt -q && export MOSS_VM=1\n'
-              '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
+          # ---------- login: lite-mode detection + start-hyprland ----------
+          BP = r'''  mkdir -p ~/.config/hypr
+            v=false
+            if [ -e ~/.config/moss/lite ]; then v=true; elif [ ! -e ~/.config/moss/full ] && systemd-detect-virt -q; then v=true; fi
+            echo "return { vm = $v }" > ~/.config/hypr/moss-env.lua
+            if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi
+          '''
+          BP = "\n".join(l[2:] if i else l for i, l in enumerate(BP.split("\n")))
+          rep('  exec Hyprland\n', BP)
 
-          # ---- faster boot: skip network wait + timers
-          rep('systemctl set-default multi-user.target\n',
-              'systemctl set-default multi-user.target\n'
-              'systemctl mask NetworkManager-wait-online.service systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null || true\n')
+          # ---------- faster boot: services, timeouts, zram, zstd initramfs ----------
+          HOOK = r'''systemctl set-default multi-user.target
+          systemctl mask NetworkManager-wait-online.service systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer ModemManager.service avahi-daemon.service avahi-daemon.socket 2>/dev/null || true
+          mkdir -p /etc/systemd/system.conf.d /etc/systemd/journald.conf.d /etc/initramfs-tools/conf.d
+          printf '[Manager]\nDefaultTimeoutStartSec=15s\nDefaultTimeoutStopSec=8s\nDefaultDeviceTimeoutSec=10s\n' > /etc/systemd/system.conf.d/moss.conf
+          printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > /etc/systemd/journald.conf.d/moss.conf
+          printf '[zram0]\nzram-size = ram / 2\ncompression-algorithm = zstd\n' > /etc/systemd/zram-generator.conf
+          echo 'COMPRESS=zstd' > /etc/initramfs-tools/conf.d/moss
+          echo 'LANG=C.UTF-8' > /etc/default/locale
+          update-initramfs -u -k all || true
+          '''
+          HOOK = "\n".join(l.lstrip(" ") if i else l for i, l in enumerate(HOOK.split("\n")))
+          rep('systemctl set-default multi-user.target\n', HOOK)
 
           open(p, 'w').write(s)
           print("patched OK")
