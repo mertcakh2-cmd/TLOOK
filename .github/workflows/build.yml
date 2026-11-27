@@ -13,6 +13,49 @@ jobs:
           sudo docker image prune -af || true
           df -h /
 
+      - name: Patch build script for Debian sid + new Hyprland
+        run: |
+          python3 - <<'PY'
+          import re
+          p = 'build-moss.sh'
+          s = open(p).read()
+
+          def rep(a, b):
+              global s
+              assert a in s, "pattern not found: " + a
+              s = s.replace(a, b)
+
+          # Hyprland only exists in testing/unstable
+          rep('--distribution trixie', '--distribution sid')
+          rep('  --apt-indices false \\', '  --apt-indices false \\\n  --security false --updates false \\')
+
+          # Qt5 wayland is gone in newer Debian
+          rep('qtwayland5\n', '')
+
+          # Hyprland 0.5x config syntax: shadow is now a block
+          rep('''    drop_shadow = true
+              shadow_range = 24
+              shadow_render_power = 3
+              col.shadow = rgba(00000066)
+          '''.replace('          ', ''), '''    shadow {
+                  enabled = true
+                  range = 24
+                  render_power = 3
+                  color = rgba(00000066)
+              }
+          '''.replace('          ', ''))
+
+          # window/layer rule syntax changed in new Hyprland, drop them
+          s = re.sub(r'^(windowrulev2|layerrule) = .*\n', '', s, flags=re.M)
+
+          # new Hyprland wants the start-hyprland wrapper
+          rep('  exec Hyprland\n',
+              '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
+
+          open(p, 'w').write(s)
+          print("patched OK")
+          PY
+
       - name: Build ISO
         run: |
           set -o pipefail
