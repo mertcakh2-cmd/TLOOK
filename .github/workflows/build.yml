@@ -25,6 +25,9 @@ jobs:
               assert a in s, "pattern not found: " + a
               s = s.replace(a, b)
 
+          def ded(t):
+              return "\n".join(l[10:] if l.startswith(" " * 10) else l for l in t.split("\n"))
+
           # ---- base: Debian sid (Hyprland only exists there), faster squashfs
           rep('--distribution trixie', '--distribution sid')
           rep('  --apt-indices false \\',
@@ -44,7 +47,7 @@ jobs:
               pin + '# ---------------- build ----------------\n')
 
           # ---- Hyprland 0.55+ uses Lua: replace the whole hyprland.conf block
-          NEW_HYPR = r'''# ---------------- Hyprland config (Lua, Hyprland 0.55+) ----------------
+          NEW_HYPR = ded(r'''          # ---------------- Hyprland config (Lua, Hyprland 0.55+) ----------------
           cat > $SK/.config/hypr/hyprland.lua <<'LUA'
           -- Moss Linux Hyprland config (Lua). Colors/gaps/radius come from moss-theme.
           local ok, c = pcall(require, "moss-colors")
@@ -192,27 +195,25 @@ jobs:
           end)
           LUA
 
-          '''.replace('          ', '', 1)
-          # (dedent: every line of NEW_HYPR is indented by the YAML block; strip it)
-          NEW_HYPR = "\n".join(l[10:] if l.startswith("          ") else l for l in NEW_HYPR.split("\n"))
+          ''')
 
           s, n = re.subn(r'# -{16} Hyprland config -{16}\n.*?(?=# -{16} Waybar config)',
                          lambda m: NEW_HYPR, s, count=1, flags=re.S)
           assert n == 1, "hyprland block not found"
 
           # ---- theme template: Lua colors instead of hyprlang
-          NEW_TPL = """cat > $TP/10-hypr.lua <<'T'
-#moss-target: ~/.config/hypr/moss-colors.lua
-#moss-reload: hyprctl reload
-return {
-  accent = "rgba({{primary.hex}}ff)",
-  accent2 = "rgba({{tertiary.hex}}ff)",
-  edge = "rgba({{outline_variant.hex}}ff)",
-  gap = {{gaps}},
-  radius = {{radius}},
-}
-T
-"""
+          NEW_TPL = ded(r"""          cat > $TP/10-hypr.lua <<'T'
+          #moss-target: ~/.config/hypr/moss-colors.lua
+          #moss-reload: hyprctl reload
+          return {
+            accent = "rgba({{primary.hex}}ff)",
+            accent2 = "rgba({{tertiary.hex}}ff)",
+            edge = "rgba({{outline_variant.hex}}ff)",
+            gap = {{gaps}},
+            radius = {{radius}},
+          }
+          T
+          """)
           s, n = re.subn(r"cat > \$TP/10-hypr\.conf <<'T'\n.*?\nT\n", lambda m: NEW_TPL, s, count=1, flags=re.S)
           assert n == 1, "hypr template not found"
 
