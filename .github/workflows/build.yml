@@ -46,6 +46,18 @@ jobs:
           rep('  exec Hyprland\n',
               '  if command -v start-hyprland >/dev/null 2>&1; then exec start-hyprland; else exec Hyprland; fi\n')
 
+          # block packages that break in the chroot (we use PipeWire anyway)
+          pin = "\n".join([
+              "mkdir -p config/archives",
+              "cat > config/archives/nopulse.pref.chroot <<'PIN'",
+              "Package: pulseaudio pulseaudio-module-* sane-utils",
+              "Pin: release *",
+              "Pin-Priority: -1",
+              "PIN",
+              ""])
+          rep('# ---------------- build ----------------\n',
+              pin + '# ---------------- build ----------------\n')
+
           open(p, 'w').write(s)
           print("patched OK")
           PY
@@ -96,6 +108,7 @@ jobs:
           path: full-build.log
 
       - name: Upload ISO
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: moss-linux-iso
